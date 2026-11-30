@@ -169,7 +169,7 @@ export function PortalShell({
                 {profile.name}
               </span>
               <span className="text-xs text-muted-foreground">
-                {audience === "admin" ? "FIP Lead" : "Member"}
+                {audience === "admin" ? "FYP Lead" : "Member"}
                 {preview ? " · preview" : ""}
               </span>
             </span>

@@ -41,7 +41,7 @@ export function TransactionFilters({
   const update = (k: keyof Filters, v: string) =>
     onChange({ ...filters, [k]: v });
   return (
-    <div className="grid gap-4 border-b p-5 sm:grid-cols-2 xl:grid-cols-4">
+    <div className="grid gap-4 border-b p-5 sm:grid-cols-2 xl:grid-cols-3">
       <Field label="Search records" id="filter-search">
         <Input
           id="filter-search"
@@ -102,23 +102,6 @@ export function TransactionFilters({
             </option>
           ))}
         </Select>
-      </Field>
-      <Field label="From date" id="filter-from">
-        <Input
-          id="filter-from"
-          type="date"
-          value={filters.date_from}
-          onChange={(e) => update("date_from", e.target.value)}
-        />
-      </Field>
-      <Field label="To date" id="filter-to">
-        <Input
-          id="filter-to"
-          type="date"
-          min={filters.date_from}
-          value={filters.date_to}
-          onChange={(e) => update("date_to", e.target.value)}
-        />
       </Field>
       <div className="flex items-end">
         <Button

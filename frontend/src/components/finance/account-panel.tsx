@@ -55,7 +55,7 @@ export function AccountPanel({
           {Object.entries({
             Name: profile.name,
             Email: profile.email,
-            Access: profile.role === "admin" ? "FIP Lead" : "Read only member",
+            Access: profile.role === "admin" ? "FYP Lead" : "Read only member",
             "Linked member": profile.member_id || "Not yet linked",
           }).map(([label, value]) => (
             <div key={label}>
