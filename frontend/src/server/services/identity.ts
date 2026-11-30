@@ -223,7 +223,8 @@ export async function login(
         reserved.memberId !== u.memberId
       )
         throw AppError.forbidden("Account unavailable.");
-      return { purpose: "admin_login" as const };
+      if (!u.emailVerifiedAt) return { purpose: "admin_login" as const };
+      return { session: await establish(tx, u, true, previousSession) };
     }
     if (u.status === "unverified") return { purpose: "registration" as const };
     if (!u.emailVerifiedAt || (u.status === "approved" && !u.memberId))
