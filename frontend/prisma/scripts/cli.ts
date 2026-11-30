@@ -5,6 +5,7 @@
  *   npx tsx prisma/scripts/cli.ts roster validate --file <path>
  *   npx tsx prisma/scripts/cli.ts roster import --file <path> --operator <label> [--apply]
  *   npx tsx prisma/scripts/cli.ts admins provision --file <path> --operator <label> [--apply]
+ *   npx tsx prisma/scripts/cli.ts admins bootstrap --email <email> --operator <label> [--apply]
  *
  * Manifests are private JSON files that must NEVER be committed to Git.
  */
@@ -15,6 +16,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../../src/generated/prisma/client.js";
+import { bootstrapAdmin, assertAdminIdentityMatch, OperatorError } from "./admin-bootstrap";
+import { readHiddenPassword } from "./hidden-password";
 
 // ─── Types ───────────────────────────────────────────────
 
@@ -317,7 +320,7 @@ async function adminsProvision(
   const prisma = createClient();
   try {
     const members = await prisma.member.findMany({
-      select: { rosterKey: true },
+      select: { rosterKey: true, id: true },
     });
     const rosterKeys = new Set(members.map((m) => m.rosterKey));
 
@@ -333,6 +336,19 @@ async function adminsProvision(
     }
 
     if (!apply) {
+      const existing = await prisma.authorizedAdmin.findMany();
+      if (existing.length > 0) {
+        const expected = manifest.admins.map((a) => {
+          const member = members.find((m) => m.rosterKey === a.member_roster_key);
+          if (!member) throw new Error("Administrator roster member no longer exists.");
+          return {
+            slot: a.slot,
+            emailNormalized: a.email.trim().toLowerCase(),
+            memberId: member.id,
+          };
+        });
+        assertAdminIdentityMatch(existing, expected);
+      }
       console.log("DRY RUN — no changes applied. Add --apply to execute.");
       console.log(`Would provision ${manifest.admins.length} admin slots`);
       return;
@@ -342,14 +358,21 @@ async function adminsProvision(
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(260010)`;
 
       // Check existing admins
-      const existingAdmins = await tx.authorizedAdmin.count();
-      if (existingAdmins === 3) {
+      const expectedAdmins = [];
+      for (const a of manifest.admins) {
+        const member = await tx.member.findUnique({ where: { rosterKey: a.member_roster_key } });
+        if (!member) throw new Error("Administrator roster member no longer exists.");
+        expectedAdmins.push({ slot: a.slot, memberId: member.id, emailNormalized: a.email.trim().toLowerCase() });
+      }
+      const existingAdmins = await tx.authorizedAdmin.findMany();
+      if (existingAdmins.length === 3) {
+        assertAdminIdentityMatch(existingAdmins, expectedAdmins);
         console.log("Admin slots already provisioned — no changes needed.");
         return;
       }
-      if (existingAdmins > 0) {
+      if (existingAdmins.length > 0) {
         throw new Error(
-          `Database has ${existingAdmins} admin slots — cannot safely re-provision`,
+          `Database has ${existingAdmins.length} admin slots — cannot safely re-provision`,
         );
       }
 
@@ -389,7 +412,7 @@ async function adminsProvision(
       `Admin provisioning complete: ${manifest.admins.length} slots configured`,
     );
     console.log(
-      "\nNOTE: Admin user accounts must be created separately via interactive password entry.",
+      "\nNext: admins bootstrap --email <authorized-email> --operator <label> [--apply].",
     );
     console.log(
       "Each admin must complete email OTP verification on first login.",
@@ -532,7 +555,37 @@ async function main(): Promise<void> {
   const command = args[0];
   const subcommand = args[1];
 
-  if (command === "roster" && subcommand === "validate") {
+  if (command === "admins" && subcommand === "bootstrap") {
+    // Reject unsupported input channels, including password arguments.
+    const seen = new Set<string>();
+    for (let i = 2; i < args.length; i++) {
+      const flag = args[i];
+      if (!["--email", "--operator", "--apply"].includes(flag) || seen.has(flag))
+        fatal("Bootstrap accepts only --email, --operator and optional --apply, each once.");
+      seen.add(flag);
+      if (flag !== "--apply" && (!args[++i] || args[i].startsWith("--")))
+        fatal("Bootstrap requires a value for --email and --operator.");
+    }
+    const email = getArg(args, "--email");
+    const operator = getArg(args, "--operator");
+    if (!email || !operator) fatal("--email and --operator are required.");
+    // Do not silently use runtime or migration credentials for bootstrap.
+    if (!process.env.PROVISIONING_DATABASE_URL)
+      fatal("PROVISIONING_DATABASE_URL must be set to the restricted provisioning connection.");
+    const prisma = createClient();
+    try {
+      const result = await bootstrapAdmin(prisma, { email, operator }, hasFlag(args, "--apply"), readHiddenPassword);
+      console.log(result.applied
+        ? "Administrator account created. Email verification is pending. Sign in and complete email OTP."
+        : "DRY RUN: identity and database permissions validated. No password collected or records changed. Add --apply to bootstrap.");
+    } catch (error) {
+      // Prisma diagnostics can contain the inserted password hash. Never print them.
+      console.error(error instanceof OperatorError ? error.message : "Bootstrap failed or was cancelled. No credentials are printed. Check configuration and account state before retrying.");
+      process.exitCode = 1;
+    } finally {
+      await prisma.$disconnect();
+    }
+  } else if (command === "roster" && subcommand === "validate") {
     const file = getArg(args, "--file");
     if (!file) fatal("--file is required");
     await rosterValidate(file!);
@@ -567,6 +620,7 @@ async function main(): Promise<void> {
     );
   } else {
     console.log("Usage:");
+    console.log("  npx tsx prisma/scripts/cli.ts admins bootstrap --email <email> --operator <label> [--apply]");
     console.log("  npx tsx prisma/scripts/cli.ts roster validate --file <path>");
     console.log(
       "  npx tsx prisma/scripts/cli.ts roster import --file <path> --operator <label> [--apply]",
@@ -585,6 +639,10 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
+  if (process.argv[2] === "admins" && process.argv[3] === "bootstrap") {
+    console.error("Bootstrap failed. Check the provisioning connection and configuration. No credentials are printed.");
+    process.exit(1);
+  }
   console.error("Fatal error:", err.message);
   process.exit(1);
 });
